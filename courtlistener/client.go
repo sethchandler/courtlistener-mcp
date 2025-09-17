@@ -1,6 +1,7 @@
 package courtlistener
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -217,7 +218,7 @@ func (o *Opinion) GetText(keepHTML bool) string {
 }
 
 // API Methods
-func (c *Client) makeRequest(method, endpoint string, params map[string]string) (*http.Response, error) {
+func (c *Client) makeRequest(ctx context.Context, method, endpoint string, params map[string]string) (*http.Response, error) {
 	// Build URL with query parameters
 	u, err := url.Parse(c.BaseURL + endpoint)
 	if err != nil {
@@ -235,8 +236,8 @@ func (c *Client) makeRequest(method, endpoint string, params map[string]string) 
 		u.RawQuery = values.Encode()
 	}
 
-	// Create request
-	req, err := http.NewRequest(method, u.String(), nil)
+	// Create request with context
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -254,7 +255,7 @@ func (c *Client) makeRequest(method, endpoint string, params map[string]string) 
 	return resp, nil
 }
 
-func (c *Client) SearchCases(params SearchParams) (*SearchResponse, error) {
+func (c *Client) SearchCases(ctx context.Context, params SearchParams) (*SearchResponse, error) {
 	// Convert struct to map for query parameters
 	queryParams := make(map[string]string)
 	
@@ -292,7 +293,7 @@ func (c *Client) SearchCases(params SearchParams) (*SearchResponse, error) {
 		queryParams["page_size"] = strconv.Itoa(params.PageSize)
 	}
 
-	resp, err := c.makeRequest("GET", "/search/", queryParams)
+	resp, err := c.makeRequest(ctx, "GET", "/search/", queryParams)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +320,7 @@ func (c *Client) SearchCases(params SearchParams) (*SearchResponse, error) {
 // SearchCasesByExactCitation searches for cases and filters for exact citation matches
 // This compensates for CourtListener's fuzzy citation matching behavior which returns
 // cases like "865 S.W.2d 854" when searching for "854 S.W.2d 865"
-func (c *Client) SearchCasesByExactCitation(citation string) (*SearchResponse, error) {
+func (c *Client) SearchCasesByExactCitation(ctx context.Context, citation string) (*SearchResponse, error) {
 	// Search with a larger page size to catch all potential fuzzy matches
 	// But limit to prevent abuse - most citations shouldn't have more than 5 exact matches
 	params := SearchParams{
@@ -327,7 +328,7 @@ func (c *Client) SearchCasesByExactCitation(citation string) (*SearchResponse, e
 		PageSize: 20, // Get more results to ensure we find all exact matches
 	}
 	
-	results, err := c.SearchCases(params)
+	results, err := c.SearchCases(ctx, params)
 	if err != nil {
 		return nil, err
 	}
@@ -364,10 +365,10 @@ func (c *Client) SearchCasesByExactCitation(citation string) (*SearchResponse, e
 	return filteredResponse, nil
 }
 
-func (c *Client) GetCluster(clusterID int) (*Cluster, error) {
+func (c *Client) GetCluster(ctx context.Context, clusterID int) (*Cluster, error) {
 	endpoint := fmt.Sprintf("/clusters/%d/", clusterID)
-	
-	resp, err := c.makeRequest("GET", endpoint, nil)
+
+	resp, err := c.makeRequest(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -391,10 +392,10 @@ func (c *Client) GetCluster(clusterID int) (*Cluster, error) {
 	return &result, nil
 }
 
-func (c *Client) GetOpinion(opinionID int) (*Opinion, error) {
+func (c *Client) GetOpinion(ctx context.Context, opinionID int) (*Opinion, error) {
 	endpoint := fmt.Sprintf("/opinions/%d/", opinionID)
-	
-	resp, err := c.makeRequest("GET", endpoint, nil)
+
+	resp, err := c.makeRequest(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -419,8 +420,8 @@ func (c *Client) GetOpinion(opinionID int) (*Opinion, error) {
 }
 
 // GetOpinionsInCluster retrieves all opinion IDs for a given cluster
-func (c *Client) GetOpinionsInCluster(clusterID int) ([]int, error) {
-	cluster, err := c.GetCluster(clusterID)
+func (c *Client) GetOpinionsInCluster(ctx context.Context, clusterID int) ([]int, error) {
+	cluster, err := c.GetCluster(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -442,8 +443,8 @@ func (c *Client) GetOpinionsInCluster(clusterID int) ([]int, error) {
 }
 
 // GetAllOpinionsText gets all opinions in a cluster and returns their combined text
-func (c *Client) GetAllOpinionsText(clusterID int, keepHTML bool) (string, error) {
-	opinionIDs, err := c.GetOpinionsInCluster(clusterID)
+func (c *Client) GetAllOpinionsText(ctx context.Context, clusterID int, keepHTML bool) (string, error) {
+	opinionIDs, err := c.GetOpinionsInCluster(ctx, clusterID)
 	if err != nil {
 		return "", err
 	}
@@ -455,7 +456,7 @@ func (c *Client) GetAllOpinionsText(clusterID int, keepHTML bool) (string, error
 	var allText strings.Builder
 	
 	for i, opinionID := range opinionIDs {
-		opinion, err := c.GetOpinion(opinionID)
+		opinion, err := c.GetOpinion(ctx, opinionID)
 		if err != nil {
 			// Skip opinions we can't retrieve
 			continue
@@ -482,7 +483,7 @@ func (c *Client) GetAllOpinionsText(clusterID int, keepHTML bool) (string, error
 }
 
 // Validation functions
-func (c *Client) ValidateCitation(text string) ([]string, error) {
+func (c *Client) ValidateCitation(ctx context.Context, text string) ([]string, error) {
 	// Simple citation extraction
 	citations := []string{}
 	

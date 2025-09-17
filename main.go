@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"courtlistener-mcp/courtlistener"
 	"courtlistener-mcp/mcp"
@@ -327,16 +329,20 @@ func (s *MCPServer) handleSearchCases(id interface{}, args map[string]interface{
 		params.PageSize = 20
 	}
 
+	// Create context with 12-second timeout for search operations
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
 	var results *courtlistener.SearchResponse
 	var err error
 
 	// If only citation is provided (no other search criteria), use exact matching
-	if citationProvided && params.Query == "" && params.CaseName == "" && 
+	if citationProvided && params.Query == "" && params.CaseName == "" &&
 	   params.Court == "" && params.Judge == "" {
-		results, err = s.client.SearchCasesByExactCitation(params.Citation)
+		results, err = s.client.SearchCasesByExactCitation(ctx, params.Citation)
 	} else {
 		// Otherwise use regular search
-		results, err = s.client.SearchCases(params)
+		results, err = s.client.SearchCases(ctx, params)
 	}
 
 	if err != nil {
@@ -377,7 +383,11 @@ func (s *MCPServer) handleGetCaseDetails(id interface{}, args map[string]interfa
 	
 	clusterID := int(clusterIDFloat)
 
-	cluster, err := s.client.GetCluster(clusterID)
+	// Create context with 12-second timeout for metadata operations
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	cluster, err := s.client.GetCluster(ctx, clusterID)
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get case details: %v", err))
 	}
@@ -422,14 +432,20 @@ func (s *MCPServer) handleGetOpinionText(id interface{}, args map[string]interfa
 			return s.errorResponse(id, mcp.ErrorCodeInvalidParams, "opinion_id out of valid range")
 		}
 		opinionID = int(opinionIDFloat)
-		opinion, err = s.client.GetOpinion(opinionID)
+		// Create context with 40-second timeout for opinion text operations
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		opinion, err = s.client.GetOpinion(ctx, opinionID)
 		if err != nil {
 			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinion ID %d: %v", opinionID, err))
 		}
 	} else if clusterIDFloat, ok := args["cluster_id"].(float64); ok {
 		// If cluster_id is provided, get all opinions from the cluster
 		clusterID := int(clusterIDFloat)
-		text, err := s.client.GetAllOpinionsText(clusterID, keepHTML)
+		// Create context with 40-second timeout for opinion text operations
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		text, err := s.client.GetAllOpinionsText(ctx, clusterID, keepHTML)
 		if err != nil {
 			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinions for cluster ID %d: %v", clusterID, err))
 		}
@@ -495,7 +511,11 @@ func (s *MCPServer) handleListOpinions(id interface{}, args map[string]interface
 	}
 	clusterID := int(clusterIDFloat)
 
-	opinionIDs, err := s.client.GetOpinionsInCluster(clusterID)
+	// Create context with 12-second timeout for metadata operations
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	opinionIDs, err := s.client.GetOpinionsInCluster(ctx, clusterID)
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinions for cluster %d: %v", clusterID, err))
 	}
@@ -551,7 +571,10 @@ func (s *MCPServer) handleGetCompleteCase(id interface{}, args map[string]interf
 	
 	// Get case metadata if requested
 	if includeMetadata {
-		cluster, err := s.client.GetCluster(clusterID)
+		// Create context with 12-second timeout for metadata operations
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		cluster, err := s.client.GetCluster(ctx, clusterID)
 		if err != nil {
 			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get case metadata: %v", err))
 		}
@@ -585,7 +608,10 @@ func (s *MCPServer) handleGetCompleteCase(id interface{}, args map[string]interf
 	}
 
 	// Get all opinions text
-	opinionsText, err := s.client.GetAllOpinionsText(clusterID, keepHTML)
+	// Create context with 40-second timeout for opinion text operations
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	opinionsText, err := s.client.GetAllOpinionsText(ctx, clusterID, keepHTML)
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinions: %v", err))
 	}
@@ -614,7 +640,11 @@ func (s *MCPServer) handleValidateCitations(id interface{}, args map[string]inte
 		return s.errorResponse(id, mcp.ErrorCodeInvalidParams, "text must be a string")
 	}
 
-	citations, err := s.client.ValidateCitation(text)
+	// Create context with 6-second timeout for quick validation operations
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	citations, err := s.client.ValidateCitation(ctx, text)
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Citation validation failed: %v", err))
 	}
@@ -687,7 +717,11 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	}
 	
 	// Use the new exact citation search method
-	results, err := s.client.SearchCasesByExactCitation(citation)
+	// Create context with 12-second timeout for search operations
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	results, err := s.client.SearchCasesByExactCitation(ctx, citation)
 	
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Search failed: %v", err))
@@ -756,7 +790,10 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	
 	// Get the full opinion text for the first (or only) result
 	clusterID := results.Results[0].ClusterID
-	opinionsText, err := s.client.GetAllOpinionsText(clusterID, false) // Get plain text
+	// Create context with 40-second timeout for opinion text operations
+	opinionCtx, opinionCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer opinionCancel()
+	opinionsText, err := s.client.GetAllOpinionsText(opinionCtx, clusterID, false) // Get plain text
 	
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to retrieve opinion text: %v", err))
