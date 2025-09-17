@@ -18,13 +18,21 @@ import (
 )
 
 type MCPServer struct {
-	client      *courtlistener.Client
+	client      courtlistener.CourtListenerAPI
 	initialized bool
 }
 
 func NewMCPServer(token string) *MCPServer {
 	return &MCPServer{
 		client: courtlistener.NewClient(token),
+	}
+}
+
+// NewMCPServerWithClient creates an MCP server with a custom client implementation
+// This enables dependency injection for testing and alternative implementations
+func NewMCPServerWithClient(client courtlistener.CourtListenerAPI) *MCPServer {
+	return &MCPServer{
+		client: client,
 	}
 }
 
@@ -1135,7 +1143,7 @@ Available Tools:
 - hallucination_check: Verify legal citation accuracy
 
 API Status: Connected to CourtListener v4 API
-Base URL: %s`, s.initialized, s.client.BaseURL)
+Base URL: %s`, s.initialized, courtlistener.BaseURL)
 
 	default:
 		return s.errorResponse(req.ID, mcp.ErrorCodeInvalidParams, fmt.Sprintf("Unknown resource: %s", readReq.URI))

@@ -17,6 +17,23 @@ const (
 	BaseURL = "https://www.courtlistener.com/api/rest/v4"
 )
 
+// CourtListenerAPI defines the interface for CourtListener operations
+// This interface facilitates testing and future expansion of functionality
+type CourtListenerAPI interface {
+	// Search operations
+	SearchCases(ctx context.Context, params SearchParams) (*SearchResponse, error)
+	SearchCasesByExactCitation(ctx context.Context, citation string) (*SearchResponse, error)
+
+	// Case and opinion retrieval
+	GetCluster(ctx context.Context, clusterID int) (*Cluster, error)
+	GetOpinion(ctx context.Context, opinionID int) (*Opinion, error)
+	GetOpinionsInCluster(ctx context.Context, clusterID int) ([]int, error)
+	GetAllOpinionsText(ctx context.Context, clusterID int, keepHTML bool) (string, error)
+
+	// Validation
+	ValidateCitation(ctx context.Context, text string) ([]string, error)
+}
+
 // Client represents a CourtListener API client
 type Client struct {
 	HTTPClient *http.Client
@@ -505,3 +522,6 @@ func (c *Client) ValidateCitation(ctx context.Context, text string) ([]string, e
 	
 	return citations, nil
 }
+
+// Compile-time check to ensure Client implements CourtListenerAPI
+var _ CourtListenerAPI = (*Client)(nil)
