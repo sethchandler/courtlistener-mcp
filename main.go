@@ -8,45 +8,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"courtlistener-mcp/courtlistener"
+	"courtlistener-mcp/internal/textutils"
 	"courtlistener-mcp/mcp"
-)
-
-// Compiled regex patterns cached at package initialization for performance
-var (
-	// For case name processing
-	caseNameCleanupRe = regexp.MustCompile(`(?i)\s*,?\s*et\s+al\.?`)
-	caseNameNormalRe  = regexp.MustCompile(`\s+`)
-
-	// For text analysis
-	sentenceSplitRe = regexp.MustCompile(`[.!?]+`)
-	quotedTextRe    = regexp.MustCompile(`"([^"]+)"`)
-	longQuotedRe    = regexp.MustCompile(`'([^']{10,})'`) // At least 10 chars to avoid contractions
-
-	// Citation patterns (cached for performance)
-	citationPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`\d+\s+U\.S\.\s+\d+`),           // US Reports
-		regexp.MustCompile(`\d+\s+S\.\s*Ct\.\s+\d+`),        // Supreme Court Reporter
-		regexp.MustCompile(`\d+\s+L\.\s*Ed\.\s*(?:2d\s+)?\d+`), // Lawyers' Edition
-		regexp.MustCompile(`\d+\s+F\.\s*(?:2d|3d|4th|App)\.\s+\d+`), // Federal Reporters
-		regexp.MustCompile(`\d+\s+F\.\s*Supp\.\s*(?:2d|3d)?\s+\d+`), // Federal Supplement
-		regexp.MustCompile(`\d+\s+[A-Z][a-z]+\.\s+[A-Z][a-z]+\.\s+\d+`), // State reporters
-	}
-
-	// Case name patterns (cached for performance)
-	caseNamePatterns = []*regexp.Regexp{
-		// Standard "v." pattern with capital letters starting each party name
-		regexp.MustCompile(`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\.\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
-		// Without period after v
-		regexp.MustCompile(`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
-		// Handle "In re", "Ex parte", "Matter of" etc.
-		regexp.MustCompile(`((?:In re|Ex parte|Matter of|Estate of)\s+[A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
-	}
 )
 
 type MCPServer struct {
@@ -733,7 +701,7 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	}
 	
 	// Extract citation from the passage
-	citation := extractCitation(passage)
+	citation := textutils.ExtractCitation(passage)
 	if citation == "" {
 		// Build a response indicating no citation found
 		response := map[string]interface{}{
@@ -806,7 +774,7 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 			
 			// Check if this case name appears in the passage
 			if strings.Contains(passageLower, caseNameLower) || 
-			   strings.Contains(passageLower, simplifyName(caseNameLower)) {
+			   strings.Contains(passageLower, textutils.SimplifyName(caseNameLower)) {
 				bestMatch = result
 				break
 			}
@@ -842,7 +810,7 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	}
 	
 	// Extract case name from passage and compare
-	passageCaseName := extractCaseNameFromPassage(passage)
+	passageCaseName := textutils.ExtractCaseNameFromPassage(passage)
 	actualCaseName := results.Results[0].CaseName
 	
 	// Determine the level of case name match
@@ -916,10 +884,10 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	}
 	
 	// Extract the assertion from the passage
-	assertion := extractAssertion(passage, results.Results[0].CaseName, citation)
+	assertion := textutils.ExtractAssertion(passage, results.Results[0].CaseName, citation)
 	
 	// Extract any quoted text from the passage
-	quotedText := extractQuotedText(passage)
+	quotedText := textutils.ExtractQuotedText(passage)
 	
 	// Build the response
 	responseData := map[string]interface{}{
@@ -978,93 +946,6 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 			}},
 		},
 	}
-}
-
-// Helper function to extract legal citations from text
-func extractCitation(passage string) string {
-	// Enhanced regex to match various citation formats
-	// Handles: "123 F.2d 456", "456 U.S. 789", "227 N.W.2d 169", etc.
-	
-	for _, re := range citationPatterns {
-		if match := re.FindString(passage); match != "" {
-			return strings.TrimSpace(match)
-		}
-	}
-	
-	return ""
-}
-
-// extractCaseNameFromPassage attempts to extract the case name from a passage
-// Returns empty string if no case name pattern is found
-func extractCaseNameFromPassage(passage string) string {
-	// Look for common case name patterns like "Party v. Party" or "Party v Party"
-	// This regex is intentionally simple to avoid over-matching
-	
-	for _, re := range caseNamePatterns {
-		if matches := re.FindStringSubmatch(passage); len(matches) > 0 {
-			return matches[0]
-		}
-	}
-	
-	return ""
-}
-
-// Helper function to extract the assertion about the case
-func extractAssertion(passage, caseName, citation string) string {
-	// Try to extract the sentence or clause that contains the case reference
-	// This is a simple implementation - could be made more sophisticated
-	
-	// Split by sentence-ending punctuation
-	sentences := sentenceSplitRe.Split(passage, -1)
-	
-	for _, sentence := range sentences {
-		// Check if this sentence contains the case name or citation
-		if strings.Contains(sentence, caseName) || strings.Contains(sentence, citation) ||
-		   strings.Contains(sentence, simplifyName(caseName)) {
-			// This sentence likely contains the assertion
-			return strings.TrimSpace(sentence)
-		}
-	}
-	
-	// If we can't find a specific sentence, return the whole passage
-	return passage
-}
-
-// Helper function to extract quoted text from the passage
-func extractQuotedText(passage string) []string {
-	var quotes []string
-	
-	// Look for text in double quotes
-	matches := quotedTextRe.FindAllStringSubmatch(passage, -1)
-	for _, match := range matches {
-		if len(match) > 1 {
-			quotes = append(quotes, match[1])
-		}
-	}
-	
-	// Also look for text in single quotes (if it seems like a quote, not just an apostrophe)
-	matches2 := longQuotedRe.FindAllStringSubmatch(passage, -1)
-	for _, match := range matches2 {
-		if len(match) > 1 {
-			quotes = append(quotes, match[1])
-		}
-	}
-	
-	return quotes
-}
-
-// Helper function to simplify case names for comparison
-func simplifyName(name string) string {
-	// Remove common abbreviations and punctuation for comparison
-	simplified := strings.ReplaceAll(name, "Inc.", "")
-	simplified = strings.ReplaceAll(simplified, "Corp.", "")
-	simplified = strings.ReplaceAll(simplified, "Co.", "")
-	simplified = strings.ReplaceAll(simplified, "Ltd.", "")
-	simplified = strings.ReplaceAll(simplified, ",", "")
-	simplified = strings.ReplaceAll(simplified, ".", "")
-	simplified = strings.ReplaceAll(simplified, "&", "")
-	simplified = strings.TrimSpace(simplified)
-	return simplified
 }
 
 // Helper function to format response as JSON

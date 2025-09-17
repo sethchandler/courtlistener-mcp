@@ -7,24 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"courtlistener-mcp/internal/textutils"
 )
 
 const (
 	BaseURL = "https://www.courtlistener.com/api/rest/v4"
-)
-
-// Compiled regex patterns cached at package initialization for performance
-var (
-	scriptRe        = regexp.MustCompile(`(?i)<script[^>]*>[\s\S]*?</script>`)
-	styleRe         = regexp.MustCompile(`(?i)<style[^>]*>[\s\S]*?</style>`)
-	htmlBreakRe     = regexp.MustCompile(`(?i)<br\s*/?>|</p>`)
-	htmlTagRe       = regexp.MustCompile(`<[^>]+>`)
-	multiNewlineRe  = regexp.MustCompile(`\n\s*\n\s*\n+`)
-	whitespaceRe    = regexp.MustCompile(`[ \t]+`)
 )
 
 // CourtListenerAPI defines the interface for CourtListener operations
@@ -189,31 +180,10 @@ type Opinion struct {
 
 // StripHTMLTags removes HTML and XML tags from text
 func StripHTMLTags(html string) string {
-	// First, replace common HTML entities
+	// First handle &nbsp; which is not in the standard textutils function
 	html = strings.ReplaceAll(html, "&nbsp;", " ")
-	html = strings.ReplaceAll(html, "&amp;", "&")
-	html = strings.ReplaceAll(html, "&lt;", "<")
-	html = strings.ReplaceAll(html, "&gt;", ">")
-	html = strings.ReplaceAll(html, "&quot;", "\"")
-	html = strings.ReplaceAll(html, "&#39;", "'")
-	html = strings.ReplaceAll(html, "&#x27;", "'")
-	html = strings.ReplaceAll(html, "&#x2F;", "/")
-	
-	// Remove script and style elements completely
-	html = scriptRe.ReplaceAllString(html, "")
-	html = styleRe.ReplaceAllString(html, "")
-
-	// Replace <br> and <p> tags with newlines
-	html = htmlBreakRe.ReplaceAllString(html, "\n")
-
-	// Remove all other HTML tags
-	text := htmlTagRe.ReplaceAllString(html, "")
-
-	// Clean up excessive whitespace
-	text = multiNewlineRe.ReplaceAllString(text, "\n\n")
-	text = whitespaceRe.ReplaceAllString(text, " ")
-	
-	return strings.TrimSpace(text)
+	// Use the centralized HTML cleaning utility
+	return textutils.CleanHTML(html)
 }
 
 // GetText extracts text from an opinion, checking all possible fields
