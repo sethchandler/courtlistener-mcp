@@ -4,6 +4,7 @@ A Model Context Protocol (MCP) server that provides tools for searching and anal
 
 ## Features
 
+- **Citation Lookup API**: NEW! Uses CourtListener's Citation Lookup API powered by Eyecite for accurate citation parsing and resolution
 - **Legal Case Search**: Search cases by citation, case name, court, judge, and date ranges
 - **Citation Verification**: Validate legal citations and detect potential hallucinations
 - **Opinion Text Retrieval**: Get full text of legal opinions with HTML or plain text output
@@ -42,13 +43,14 @@ This server implements the MCP protocol and communicates via JSON-RPC over stdin
 
 ### Available Tools
 
+- `citation_lookup` - NEW! Look up citations using CourtListener's Citation Lookup API powered by Eyecite
 - `search_cases` - Search for legal cases
 - `get_case_details` - Get detailed case metadata
 - `get_opinion_text` - Retrieve opinion text
 - `get_complete_case` - Get all opinions from a case
 - `list_opinions` - List opinion IDs in a cluster
 - `validate_citations` - Parse and validate citations
-- `hallucination_check` - Verify citation accuracy and detect discrepancies
+- `hallucination_check` - Verify citation accuracy and detect discrepancies (now uses citation lookup API)
 
 ## Architecture
 
