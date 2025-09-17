@@ -36,6 +36,11 @@ type CourtListenerAPI interface {
 
 	// Citation Lookup
 	LookupCitation(ctx context.Context, req CitationLookupRequest) (*CitationLookupResponse, error)
+
+	// Citation Network Analysis
+	GetCitationNetwork(ctx context.Context, opinionID int) (*OpinionCitationsResponse, error)
+	GetOpinionsCited(ctx context.Context, opinionID int) (*OpinionCitationsResponse, error)
+	FetchAllCitations(ctx context.Context, direction string, opinionID int) ([]OpinionCitation, error)
 }
 
 // Client represents a CourtListener API client
@@ -200,6 +205,22 @@ type CitationLookupResult struct {
 }
 
 type CitationLookupResponse []CitationLookupResult
+
+// Citation Network API Types
+type OpinionCitation struct {
+	ID            int    `json:"id"`
+	ResourceURI   string `json:"resource_uri"`
+	CitingOpinion string `json:"citing_opinion"`
+	CitedOpinion  string `json:"cited_opinion"`
+	Depth         int    `json:"depth"`
+}
+
+type OpinionCitationsResponse struct {
+	Count    interface{}       `json:"count"`
+	Next     string            `json:"next"`
+	Previous string            `json:"previous"`
+	Results  []OpinionCitation `json:"results"`
+}
 
 // StripHTMLTags removes HTML and XML tags from text
 func StripHTMLTags(html string) string {
@@ -566,6 +587,145 @@ func (c *Client) LookupCitation(ctx context.Context, req CitationLookupRequest) 
 	}
 
 	return &result, nil
+}
+
+// GetCitationNetwork gets all citations made by a specific opinion (forward citations)
+func (c *Client) GetCitationNetwork(ctx context.Context, opinionID int) (*OpinionCitationsResponse, error) {
+	// Build query parameters to get cases cited BY this opinion
+	queryParams := map[string]string{
+		"citing_opinion": fmt.Sprintf("%d", opinionID),
+		"page_size":      "100", // Get more results per page
+	}
+
+	resp, err := c.makeRequest(ctx, "GET", "/opinions-cited/", queryParams)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API error: %d - %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var result OpinionCitationsResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	return &result, nil
+}
+
+// GetOpinionsCited gets all opinions that cite a specific opinion (reverse citations)
+func (c *Client) GetOpinionsCited(ctx context.Context, opinionID int) (*OpinionCitationsResponse, error) {
+	// Build query parameters to get cases that cite this opinion
+	queryParams := map[string]string{
+		"cited_opinion": fmt.Sprintf("%d", opinionID),
+		"page_size":     "100", // Get more results per page
+	}
+
+	resp, err := c.makeRequest(ctx, "GET", "/opinions-cited/", queryParams)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API error: %d - %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var result OpinionCitationsResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	return &result, nil
+}
+
+// FetchAllCitations fetches all paginated citation results by following "next" links
+func (c *Client) FetchAllCitations(ctx context.Context, direction string, opinionID int) ([]OpinionCitation, error) {
+	var allResults []OpinionCitation
+
+	// Build initial query parameters based on direction
+	var queryParams map[string]string
+	if direction == "forward" {
+		queryParams = map[string]string{
+			"citing_opinion": fmt.Sprintf("%d", opinionID),
+			"page_size":      "100", // Get more results per page
+		}
+	} else { // reverse
+		queryParams = map[string]string{
+			"cited_opinion": fmt.Sprintf("%d", opinionID),
+			"page_size":     "100", // Get more results per page
+		}
+	}
+
+	// Start with initial request
+	url := "/opinions-cited/"
+
+	for {
+		var resp *http.Response
+		var err error
+
+		if url == "/opinions-cited/" {
+			// First request using makeRequest with query params
+			resp, err = c.makeRequest(ctx, "GET", url, queryParams)
+		} else {
+			// Subsequent requests use the full URL from "next"
+			req, reqErr := http.NewRequestWithContext(ctx, "GET", url, nil)
+			if reqErr != nil {
+				return nil, fmt.Errorf("failed to create request: %w", reqErr)
+			}
+			req.Header.Set("Authorization", "Token "+c.Token)
+			req.Header.Set("User-Agent", "CourtListener-MCP-Client/1.0")
+
+			resp, err = c.HTTPClient.Do(req)
+		}
+
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			return nil, fmt.Errorf("API error: %d - %s", resp.StatusCode, string(body))
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", err)
+		}
+
+		var result OpinionCitationsResponse
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse response: %w", err)
+		}
+
+		// Add results from this page
+		allResults = append(allResults, result.Results...)
+
+		// Check if there are more pages
+		if result.Next == "" {
+			break // No more pages
+		}
+
+		// Set up for next iteration
+		url = result.Next
+	}
+
+	return allResults, nil
 }
 
 // Compile-time check to ensure Client implements CourtListenerAPI

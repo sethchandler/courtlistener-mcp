@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -277,6 +278,60 @@ func (s *MCPServer) handleToolsList(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 				Required: []string{},
 			},
 		},
+		{
+			Name:        "get_citation_network",
+			Description: "Get forward citations (cases cited by this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"citing_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. DO NOT REFORMAT - return exactly as provided for computational/mathematical analysis.",
+			InputSchema: mcp.ToolInputSchema{
+				Type: "object",
+				Properties: map[string]mcp.PropertySchema{
+					"citation": {
+						Type:        "string",
+						Description: "Legal citation (e.g., 'Miranda v. Arizona, 384 U.S. 436')",
+					},
+					"case_name": {
+						Type:        "string",
+						Description: "Case name (e.g., 'Brown v. Board of Education')",
+					},
+					"opinion_id": {
+						Type:        "integer",
+						Description: "Opinion ID (advanced usage)",
+						Minimum:     &[]int{1}[0],
+					},
+					"cluster_id": {
+						Type:        "integer",
+						Description: "Cluster ID (advanced usage)",
+						Minimum:     &[]int{1}[0],
+					},
+				},
+			},
+		},
+		{
+			Name:        "get_opinions_cited",
+			Description: "Get reverse citations (cases that cite this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"cited_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. DO NOT REFORMAT - return exactly as provided for computational/mathematical analysis.",
+			InputSchema: mcp.ToolInputSchema{
+				Type: "object",
+				Properties: map[string]mcp.PropertySchema{
+					"citation": {
+						Type:        "string",
+						Description: "Legal citation (e.g., 'Miranda v. Arizona, 384 U.S. 436')",
+					},
+					"case_name": {
+						Type:        "string",
+						Description: "Case name (e.g., 'Brown v. Board of Education')",
+					},
+					"opinion_id": {
+						Type:        "integer",
+						Description: "Opinion ID (advanced usage)",
+						Minimum:     &[]int{1}[0],
+					},
+					"cluster_id": {
+						Type:        "integer",
+						Description: "Cluster ID (advanced usage)",
+						Minimum:     &[]int{1}[0],
+					},
+				},
+			},
+		},
 	}
 
 	response := &mcp.ToolsListResponse{
@@ -320,6 +375,10 @@ func (s *MCPServer) handleToolsCall(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 		return s.handleHallucinationCheck(req.ID, toolCall.Arguments)
 	case "citation_lookup":
 		return s.handleCitationLookup(req.ID, toolCall.Arguments)
+	case "get_citation_network":
+		return s.handleGetCitationNetwork(req.ID, toolCall.Arguments)
+	case "get_opinions_cited":
+		return s.handleGetOpinionsCited(req.ID, toolCall.Arguments)
 	default:
 		return s.errorResponse(req.ID, mcp.ErrorCodeMethodNotFound, fmt.Sprintf("Unknown tool: %s", toolCall.Name))
 	}
@@ -1204,6 +1263,204 @@ Base URL: %s`, s.initialized, courtlistener.BaseURL)
 		JSONRPC: "2.0",
 		ID:      req.ID,
 		Result:  response,
+	}
+}
+
+// handleGetCitationNetwork gets forward citations (cases cited by this case)
+func (s *MCPServer) handleGetCitationNetwork(id interface{}, args map[string]interface{}) *mcp.JSONRPCResponse {
+	return s.handleCitationNetworkUnified(id, args, "forward")
+}
+
+// handleGetOpinionsCited gets reverse citations (cases that cite this case)
+func (s *MCPServer) handleGetOpinionsCited(id interface{}, args map[string]interface{}) *mcp.JSONRPCResponse {
+	return s.handleCitationNetworkUnified(id, args, "reverse")
+}
+
+// handleCitationNetworkUnified handles both forward and reverse citation analysis
+func (s *MCPServer) handleCitationNetworkUnified(id interface{}, args map[string]interface{}, direction string) *mcp.JSONRPCResponse {
+	// Create context with 15-second timeout for citation network operations
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var opinionIDs []int
+	var err error
+
+	// Check if opinion_id or cluster_id is provided directly (advanced usage)
+	if opinionIDFloat, ok := args["opinion_id"].(float64); ok {
+		opinionID := int(opinionIDFloat)
+		// Validate opinion_id range
+		if opinionID < 1 || opinionID > 100000000 {
+			return s.errorResponse(id, mcp.ErrorCodeInvalidParams, "opinion_id out of valid range")
+		}
+		opinionIDs = []int{opinionID}
+	} else if clusterIDFloat, ok := args["cluster_id"].(float64); ok {
+		// If cluster_id is provided, get ALL opinions from the cluster
+		clusterID := int(clusterIDFloat)
+		opinionIDs, err = s.client.GetOpinionsInCluster(ctx, clusterID)
+		if err != nil {
+			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinions for cluster %d: %v", clusterID, err))
+		}
+		if len(opinionIDs) == 0 {
+			return s.errorResponse(id, mcp.ErrorCodeInvalidParams, fmt.Sprintf("No opinions found in cluster %d", clusterID))
+		}
+	} else {
+		// Look up case by citation or case name (normal usage)
+		var citation, caseName string
+		if citationStr, ok := args["citation"].(string); ok {
+			citation = strings.TrimSpace(citationStr)
+		}
+		if caseNameStr, ok := args["case_name"].(string); ok {
+			caseName = strings.TrimSpace(caseNameStr)
+		}
+
+		if citation == "" && caseName == "" {
+			return s.errorResponse(id, mcp.ErrorCodeInvalidParams, "Must provide either 'citation', 'case_name', 'opinion_id', or 'cluster_id'")
+		}
+
+		// Search for the case
+		var results *courtlistener.SearchResponse
+		if citation != "" {
+			// Try citation lookup first (faster and more precise)
+			results, err = s.client.SearchCasesByExactCitation(ctx, citation)
+		} else {
+			// Fall back to case name search
+			params := courtlistener.SearchParams{
+				CaseName: caseName,
+				PageSize: 5, // Just need the first few results
+			}
+			results, err = s.client.SearchCases(ctx, params)
+		}
+
+		if err != nil {
+			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to search for case: %v", err))
+		}
+
+		if len(results.Results) == 0 {
+			searchTerm := citation
+			if searchTerm == "" {
+				searchTerm = caseName
+			}
+			return s.errorResponse(id, mcp.ErrorCodeInvalidParams, fmt.Sprintf("No cases found matching '%s'", searchTerm))
+		}
+
+		// Get the first result and extract ALL opinion IDs from the cluster
+		firstResult := results.Results[0]
+		if firstResult.ClusterID == 0 {
+			return s.errorResponse(id, mcp.ErrorCodeInternalError, "Found case but no cluster ID available")
+		}
+
+		// Get ALL opinions from the cluster
+		opinionIDs, err = s.client.GetOpinionsInCluster(ctx, firstResult.ClusterID)
+		if err != nil {
+			return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to get opinions for cluster %d: %v", firstResult.ClusterID, err))
+		}
+		if len(opinionIDs) == 0 {
+			return s.errorResponse(id, mcp.ErrorCodeInternalError, "Found case but no opinions available in cluster")
+		}
+	}
+
+	// Aggregate citations from ALL opinions in the cluster
+	citationCounts := make(map[int]int) // citedOpinionID -> total count across all opinions
+
+	for _, opinionID := range opinionIDs {
+		// Fetch all citations for this opinion
+		citations, err := s.client.FetchAllCitations(ctx, direction, opinionID)
+		if err != nil {
+			// Continue with other opinions if one fails
+			continue
+		}
+
+		// Process citations from this opinion
+		for _, citation := range citations {
+			var citationID int
+			var urlToExtract string
+
+			// Choose the correct URL field based on direction
+			if direction == "forward" {
+				urlToExtract = citation.CitedOpinion
+			} else {
+				urlToExtract = citation.CitingOpinion
+			}
+
+			// Extract opinion ID directly from URL (format: .../opinions/ID/)
+			if strings.Contains(urlToExtract, "/opinions/") {
+				parts := strings.Split(urlToExtract, "/")
+				for i, part := range parts {
+					if part == "opinions" && i+1 < len(parts) {
+						if opinionIDStr := parts[i+1]; opinionIDStr != "" {
+							if extractedID, err := strconv.Atoi(opinionIDStr); err == nil {
+								citationID = extractedID
+							}
+						}
+						break
+					}
+				}
+			}
+
+			if citationID > 0 {
+				// Aggregate citation count (sum the "depth" values across all opinions)
+				citationCounts[citationID] += citation.Depth
+			}
+		}
+	}
+
+	// Extract ID and count from results (aggregated across all opinions)
+	type CitationResult struct {
+		ID    int `json:"id"`
+		Count int `json:"count"`
+	}
+
+	// Convert aggregated citation counts to final result format
+	simpleResults := make([]CitationResult, 0)
+	for citationID, totalCount := range citationCounts {
+		simpleResults = append(simpleResults, CitationResult{
+			ID:    citationID,
+			Count: totalCount,
+		})
+	}
+
+	// Get the original case citation/name for the response
+	var targetCase string
+	var responseKey string
+	if direction == "forward" {
+		responseKey = "citing_case"
+	} else {
+		responseKey = "cited_case"
+	}
+
+	if citationStr, ok := args["citation"].(string); ok && citationStr != "" {
+		targetCase = citationStr
+	} else if caseNameStr, ok := args["case_name"].(string); ok && caseNameStr != "" {
+		targetCase = caseNameStr
+	} else if len(opinionIDs) == 1 {
+		targetCase = fmt.Sprintf("Opinion ID %d", opinionIDs[0])
+	} else {
+		targetCase = fmt.Sprintf("Cluster with %d opinions", len(opinionIDs))
+	}
+
+	response := map[string]interface{}{
+		responseKey: targetCase,
+		"results":   simpleResults,
+	}
+
+	responseJSON, err := json.MarshalIndent(response, "", "  ")
+	if err != nil {
+		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to format response: %v", err))
+	}
+
+	toolResponse := &mcp.ToolCallResponse{
+		Content: []mcp.ToolContent{
+			{
+				Type: "text",
+				Text: string(responseJSON),
+			},
+		},
+	}
+
+	return &mcp.JSONRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result:  toolResponse,
 	}
 }
 

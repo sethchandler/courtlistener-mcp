@@ -4,7 +4,8 @@ A Model Context Protocol (MCP) server that provides tools for searching and anal
 
 ## Features
 
-- **Citation Lookup API**: NEW! Uses CourtListener's Citation Lookup API powered by Eyecite for accurate citation parsing and resolution
+- **Citation Network Analysis**: NEW! Get forward and reverse citations with automatic pagination, multi-opinion aggregation, and human-friendly input
+- **Citation Lookup API**: Uses CourtListener's Citation Lookup API powered by Eyecite for accurate citation parsing and resolution
 - **Legal Case Search**: Search cases by citation, case name, court, judge, and date ranges
 - **Citation Verification**: Validate legal citations and detect potential hallucinations
 - **Opinion Text Retrieval**: Get full text of legal opinions with HTML or plain text output
@@ -43,7 +44,9 @@ This server implements the MCP protocol and communicates via JSON-RPC over stdin
 
 ### Available Tools
 
-- `citation_lookup` - NEW! Look up citations using CourtListener's Citation Lookup API powered by Eyecite
+- `get_citation_network` - NEW! Get forward citations (cases cited by this case) with complete pagination and multi-opinion aggregation
+- `get_opinions_cited` - NEW! Get reverse citations (cases that cite this case) with complete pagination and multi-opinion aggregation
+- `citation_lookup` - Look up citations using CourtListener's Citation Lookup API powered by Eyecite
 - `search_cases` - Search for legal cases
 - `get_case_details` - Get detailed case metadata
 - `get_opinion_text` - Retrieve opinion text
@@ -51,6 +54,47 @@ This server implements the MCP protocol and communicates via JSON-RPC over stdin
 - `list_opinions` - List opinion IDs in a cluster
 - `validate_citations` - Parse and validate citations
 - `hallucination_check` - Verify citation accuracy and detect discrepancies (now uses citation lookup API)
+
+#### Citation Network Tools (Human-Centric Design)
+
+The citation network tools accept natural legal references:
+
+```json
+// Using legal citations (preferred)
+{"citation": "Miranda v. Arizona, 384 U.S. 436"}
+
+// Using case names
+{"case_name": "Brown v. Board of Education"}
+
+// Advanced: Direct IDs (for power users)
+{"opinion_id": 8750210}
+{"cluster_id": 4471972}
+```
+
+**Multi-Opinion Aggregation**: When a case has multiple opinions (majority, dissent, concurrence), the tools automatically:
+- Process ALL opinions in the case cluster
+- Aggregate citation counts across all opinions
+- Sum citation frequencies (e.g., if Judge A cites Case X 3 times and Judge B cites Case X 4 times → result shows count: 7)
+
+**Output Format**: Clean, simple JSON with `id` and `count` fields optimized for computational analysis:
+```json
+{
+  "citing_case": "Miranda v. Arizona, 384 U.S. 436",
+  "results": [
+    {"id": 4261020, "count": 7},
+    {"id": 10745608, "count": 8},
+    {"id": 10782604, "count": 6}
+  ]
+}
+```
+
+**Key Features**:
+- ✅ **Complete Data**: Automatic pagination gets ALL citations, not just first 20
+- ✅ **Multi-Opinion Aggregation**: Combines citations across ALL opinions in a case for complete analysis
+- ✅ **Human-Friendly**: Accept citations and case names, not database IDs
+- ✅ **Computational Ready**: Raw JSON format prevents AI reformatting for mathematical/graph analysis
+- ✅ **Fast**: Direct URL parsing eliminates unnecessary API calls
+- ✅ **Unified**: Both tools use same underlying logic
 
 ## Architecture
 
