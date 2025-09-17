@@ -269,17 +269,23 @@ func (c *Client) SearchCases(ctx context.Context, params SearchParams) (*SearchR
 	// Convert struct to map for query parameters
 	queryParams := make(map[string]string)
 	
+	// Build the query parameter - citations and general queries both use 'q'
+	var queryParts []string
 	if params.Query != "" {
-		queryParams["q"] = params.Query
+		queryParts = append(queryParts, params.Query)
 	}
+	if params.Citation != "" {
+		queryParts = append(queryParts, params.Citation)
+	}
+	if len(queryParts) > 0 {
+		queryParams["q"] = strings.Join(queryParts, " ")
+	}
+
 	if params.Type != "" {
 		queryParams["type"] = params.Type
 	}
 	if params.CaseName != "" {
 		queryParams["case_name"] = params.CaseName
-	}
-	if params.Citation != "" {
-		queryParams["citation"] = params.Citation
 	}
 	if params.Court != "" {
 		queryParams["court"] = params.Court
