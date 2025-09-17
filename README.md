@@ -9,6 +9,14 @@ A Model Context Protocol (MCP) server that provides tools for searching and anal
 - **Opinion Text Retrieval**: Get full text of legal opinions with HTML or plain text output
 - **Case Analysis Tools**: Extract citations, analyze case name discrepancies, and verify assertions
 
+## Performance & Reliability Features
+
+- **Context-aware timeouts**: 6s validation, 12s search/metadata, 40s opinion text operations
+- **Graceful shutdown**: Proper signal handling for SIGINT/SIGTERM
+- **Connection pooling**: Optimized HTTP client with persistent connections and HTTP/2
+- **Regex caching**: Pre-compiled patterns for high-performance text processing
+- **Modular architecture**: Clean interfaces ready for expansion
+
 ## Security Features
 
 - Input validation with size limits to prevent memory exhaustion attacks
@@ -42,10 +50,45 @@ This server implements the MCP protocol and communicates via JSON-RPC over stdin
 - `validate_citations` - Parse and validate citations
 - `hallucination_check` - Verify citation accuracy and detect discrepancies
 
+## Architecture
+
+The server features a clean, modular architecture designed for performance and expansion:
+
+- **Interface-based design**: `CourtListenerAPI` interface enables testing and alternative implementations
+- **Organized codebase**: Text processing utilities in `internal/textutils/` package
+- **Performance optimizations**: Cached regex patterns, HTTP/2 with connection pooling
+- **Foundation ready**: Architecture supports expansion from 7 to 25+ tools
+
 ## Requirements
 
 - Go 1.21 or later
 - CourtListener API token (free registration at courtlistener.com)
+
+## Development
+
+### Building
+```bash
+go build -o courtlistener-mcp
+```
+
+### Running Tests
+```bash
+go test ./...
+```
+
+### Project Structure
+```
+courtlistener-mcp/
+├── main.go                    # MCP server and request handlers
+├── courtlistener/            # CourtListener API client
+│   ├── client.go             # HTTP client with connection pooling
+│   └── types.go              # API response structures
+├── internal/textutils/       # Text processing utilities
+│   ├── extractors.go         # Citation and case name extraction
+│   └── html.go               # HTML cleaning utilities
+└── mcp/                      # MCP protocol definitions
+    └── types.go              # MCP protocol types
+```
 
 ## License
 
