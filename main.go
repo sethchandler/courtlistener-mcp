@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"courtlistener-mcp/courtlistener"
@@ -1177,42 +1179,65 @@ func main() {
 	// Create MCP server
 	server := NewMCPServer(token)
 
+	// Set up signal handling for graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	// Start signal handling goroutine
+	go func() {
+		sig := <-sigChan
+		log.Printf("Received signal: %v, initiating graceful shutdown...", sig)
+		cancel()
+	}()
+
 	// Handle stdio communication
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 
 	log.Println("CourtListener MCP Server started")
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
-
-		// Parse JSON-RPC request
-		var req mcp.JSONRPCRequest
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			// Send parse error
-			errorResp := &mcp.JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      nil,
-				Error: &mcp.JSONRPCError{
-					Code:    mcp.ErrorCodeParseError,
-					Message: "Parse error",
-				},
+	// Main processing loop with context cancellation support
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("Shutdown signal received, exiting...")
+			return
+		default:
+			// Check if there's input available
+			if !scanner.Scan() {
+				if err := scanner.Err(); err != nil {
+					log.Printf("Error reading from stdin: %v", err)
+				}
+				return
 			}
-			encoder.Encode(errorResp)
-			continue
-		}
 
-		// Handle request
-		response := server.HandleRequest(&req)
-		if response != nil {
-			encoder.Encode(response)
-		}
-	}
+			line := scanner.Text()
+			if line == "" {
+				continue
+			}
 
-	if err := scanner.Err(); err != nil {
-		log.Fatal("Error reading from stdin:", err)
+			// Parse JSON-RPC request
+			var req mcp.JSONRPCRequest
+			if err := json.Unmarshal([]byte(line), &req); err != nil {
+				// Send parse error
+				errorResp := &mcp.JSONRPCResponse{
+					JSONRPC: "2.0",
+					ID:      nil,
+					Error: &mcp.JSONRPCError{
+						Code:    mcp.ErrorCodeParseError,
+						Message: "Parse error",
+					},
+				}
+				encoder.Encode(errorResp)
+				continue
+			}
+
+			// Handle request
+			response := server.HandleRequest(&req)
+			if response != nil {
+				encoder.Encode(response)
+			}
+		}
 	}
 }
