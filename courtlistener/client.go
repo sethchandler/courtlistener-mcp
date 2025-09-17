@@ -17,6 +17,16 @@ const (
 	BaseURL = "https://www.courtlistener.com/api/rest/v4"
 )
 
+// Compiled regex patterns cached at package initialization for performance
+var (
+	scriptRe        = regexp.MustCompile(`(?i)<script[^>]*>[\s\S]*?</script>`)
+	styleRe         = regexp.MustCompile(`(?i)<style[^>]*>[\s\S]*?</style>`)
+	htmlBreakRe     = regexp.MustCompile(`(?i)<br\s*/?>|</p>`)
+	htmlTagRe       = regexp.MustCompile(`<[^>]+>`)
+	multiNewlineRe  = regexp.MustCompile(`\n\s*\n\s*\n+`)
+	whitespaceRe    = regexp.MustCompile(`[ \t]+`)
+)
+
 // CourtListenerAPI defines the interface for CourtListener operations
 // This interface facilitates testing and future expansion of functionality
 type CourtListenerAPI interface {
@@ -190,22 +200,18 @@ func StripHTMLTags(html string) string {
 	html = strings.ReplaceAll(html, "&#x2F;", "/")
 	
 	// Remove script and style elements completely
-	scriptRe := regexp.MustCompile(`(?i)<script[^>]*>[\s\S]*?</script>`)
 	html = scriptRe.ReplaceAllString(html, "")
-	
-	styleRe := regexp.MustCompile(`(?i)<style[^>]*>[\s\S]*?</style>`)
 	html = styleRe.ReplaceAllString(html, "")
-	
+
 	// Replace <br> and <p> tags with newlines
-	html = regexp.MustCompile(`(?i)<br\s*/?>|</p>`).ReplaceAllString(html, "\n")
-	
+	html = htmlBreakRe.ReplaceAllString(html, "\n")
+
 	// Remove all other HTML tags
-	tagRe := regexp.MustCompile(`<[^>]+>`)
-	text := tagRe.ReplaceAllString(html, "")
-	
+	text := htmlTagRe.ReplaceAllString(html, "")
+
 	// Clean up excessive whitespace
-	text = regexp.MustCompile(`\n\s*\n\s*\n+`).ReplaceAllString(text, "\n\n")
-	text = regexp.MustCompile(`[ \t]+`).ReplaceAllString(text, " ")
+	text = multiNewlineRe.ReplaceAllString(text, "\n\n")
+	text = whitespaceRe.ReplaceAllString(text, " ")
 	
 	return strings.TrimSpace(text)
 }

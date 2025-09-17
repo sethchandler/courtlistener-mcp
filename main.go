@@ -17,6 +17,38 @@ import (
 	"courtlistener-mcp/mcp"
 )
 
+// Compiled regex patterns cached at package initialization for performance
+var (
+	// For case name processing
+	caseNameCleanupRe = regexp.MustCompile(`(?i)\s*,?\s*et\s+al\.?`)
+	caseNameNormalRe  = regexp.MustCompile(`\s+`)
+
+	// For text analysis
+	sentenceSplitRe = regexp.MustCompile(`[.!?]+`)
+	quotedTextRe    = regexp.MustCompile(`"([^"]+)"`)
+	longQuotedRe    = regexp.MustCompile(`'([^']{10,})'`) // At least 10 chars to avoid contractions
+
+	// Citation patterns (cached for performance)
+	citationPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\d+\s+U\.S\.\s+\d+`),           // US Reports
+		regexp.MustCompile(`\d+\s+S\.\s*Ct\.\s+\d+`),        // Supreme Court Reporter
+		regexp.MustCompile(`\d+\s+L\.\s*Ed\.\s*(?:2d\s+)?\d+`), // Lawyers' Edition
+		regexp.MustCompile(`\d+\s+F\.\s*(?:2d|3d|4th|App)\.\s+\d+`), // Federal Reporters
+		regexp.MustCompile(`\d+\s+F\.\s*Supp\.\s*(?:2d|3d)?\s+\d+`), // Federal Supplement
+		regexp.MustCompile(`\d+\s+[A-Z][a-z]+\.\s+[A-Z][a-z]+\.\s+\d+`), // State reporters
+	}
+
+	// Case name patterns (cached for performance)
+	caseNamePatterns = []*regexp.Regexp{
+		// Standard "v." pattern with capital letters starting each party name
+		regexp.MustCompile(`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\.\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
+		// Without period after v
+		regexp.MustCompile(`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
+		// Handle "In re", "Ex parte", "Matter of" etc.
+		regexp.MustCompile(`((?:In re|Ex parte|Matter of|Estate of)\s+[A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`),
+	}
+)
+
 type MCPServer struct {
 	client      courtlistener.CourtListenerAPI
 	initialized bool
@@ -952,14 +984,8 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 func extractCitation(passage string) string {
 	// Enhanced regex to match various citation formats
 	// Handles: "123 F.2d 456", "456 U.S. 789", "227 N.W.2d 169", etc.
-	patterns := []string{
-		`\d+\s+[A-Z][A-Za-z\.]+\d*\s+\d+`,           // Standard format
-		`\d+\s+[A-Z]\.[A-Za-z]*\.?\s*\d+[a-z]*\s+\d+`, // With periods
-		`\d+\s+[A-Z][a-z]+\.\s+[A-Z][a-z]+\.\s+\d+`,   // State reporters
-	}
 	
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
+	for _, re := range citationPatterns {
 		if match := re.FindString(passage); match != "" {
 			return strings.TrimSpace(match)
 		}
@@ -973,17 +999,8 @@ func extractCitation(passage string) string {
 func extractCaseNameFromPassage(passage string) string {
 	// Look for common case name patterns like "Party v. Party" or "Party v Party"
 	// This regex is intentionally simple to avoid over-matching
-	patterns := []string{
-		// Standard "v." pattern with capital letters starting each party name
-		`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\.\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`,
-		// Without period after v
-		`([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)\s+v\s+([A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`,
-		// Handle "In re", "Ex parte", "Matter of" etc.
-		`((?:In re|Ex parte|Matter of|Estate of)\s+[A-Z][a-zA-Z']+(?:\s+[a-zA-Z']+)*)`,
-	}
 	
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
+	for _, re := range caseNamePatterns {
 		if matches := re.FindStringSubmatch(passage); len(matches) > 0 {
 			return matches[0]
 		}
@@ -998,7 +1015,7 @@ func extractAssertion(passage, caseName, citation string) string {
 	// This is a simple implementation - could be made more sophisticated
 	
 	// Split by sentence-ending punctuation
-	sentences := regexp.MustCompile(`[.!?]+`).Split(passage, -1)
+	sentences := sentenceSplitRe.Split(passage, -1)
 	
 	for _, sentence := range sentences {
 		// Check if this sentence contains the case name or citation
@@ -1018,8 +1035,7 @@ func extractQuotedText(passage string) []string {
 	var quotes []string
 	
 	// Look for text in double quotes
-	re := regexp.MustCompile(`"([^"]+)"`)
-	matches := re.FindAllStringSubmatch(passage, -1)
+	matches := quotedTextRe.FindAllStringSubmatch(passage, -1)
 	for _, match := range matches {
 		if len(match) > 1 {
 			quotes = append(quotes, match[1])
@@ -1027,8 +1043,7 @@ func extractQuotedText(passage string) []string {
 	}
 	
 	// Also look for text in single quotes (if it seems like a quote, not just an apostrophe)
-	re2 := regexp.MustCompile(`'([^']{10,})'`) // At least 10 chars to avoid contractions
-	matches2 := re2.FindAllStringSubmatch(passage, -1)
+	matches2 := longQuotedRe.FindAllStringSubmatch(passage, -1)
 	for _, match := range matches2 {
 		if len(match) > 1 {
 			quotes = append(quotes, match[1])
