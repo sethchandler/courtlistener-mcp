@@ -43,9 +43,26 @@ type Client struct {
 
 // NewClient creates a new CourtListener API client
 func NewClient(token string) *Client {
+	// Configure HTTP transport with connection pooling and optimized settings
+	transport := &http.Transport{
+		MaxIdleConns:        50,               // Increased pool size for better reuse
+		MaxConnsPerHost:     10,               // Limit concurrent connections per host
+		MaxIdleConnsPerHost: 10,               // Keep connections alive per host
+		IdleConnTimeout:     90 * time.Second, // Keep idle connections for 90s
+		TLSHandshakeTimeout: 10 * time.Second, // TLS handshake timeout
+
+		// Connection and response timeouts
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+
+		// Enable HTTP/2 for better performance
+		ForceAttemptHTTP2: true,
+	}
+
 	return &Client{
 		HTTPClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Transport: transport,
+			Timeout:   45 * time.Second, // Increased from 30s to accommodate longer operations
 		},
 		Token:   token,
 		BaseURL: BaseURL,
