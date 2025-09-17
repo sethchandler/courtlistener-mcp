@@ -251,6 +251,32 @@ func (s *MCPServer) handleToolsList(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 				Required: []string{"passage"},
 			},
 		},
+		{
+			Name:        "citation_lookup",
+			Description: "Look up legal citations using CourtListener's citation lookup API powered by Eyecite. Can parse individual citations or extract all citations from text.",
+			InputSchema: mcp.ToolInputSchema{
+				Type: "object",
+				Properties: map[string]mcp.PropertySchema{
+					"text": {
+						Type:        "string",
+						Description: "Text containing legal citations to parse and look up",
+					},
+					"volume": {
+						Type:        "string",
+						Description: "Volume number for direct citation lookup (use with reporter and page)",
+					},
+					"reporter": {
+						Type:        "string",
+						Description: "Reporter abbreviation for direct citation lookup (e.g., 'U.S.', 'S.W.3d')",
+					},
+					"page": {
+						Type:        "string",
+						Description: "Page number for direct citation lookup (use with volume and reporter)",
+					},
+				},
+				Required: []string{},
+			},
+		},
 	}
 
 	response := &mcp.ToolsListResponse{
@@ -292,6 +318,8 @@ func (s *MCPServer) handleToolsCall(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 		return s.handleValidateCitations(req.ID, toolCall.Arguments)
 	case "hallucination_check":
 		return s.handleHallucinationCheck(req.ID, toolCall.Arguments)
+	case "citation_lookup":
+		return s.handleCitationLookup(req.ID, toolCall.Arguments)
 	default:
 		return s.errorResponse(req.ID, mcp.ErrorCodeMethodNotFound, fmt.Sprintf("Unknown tool: %s", toolCall.Name))
 	}
@@ -726,27 +754,32 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 		}
 	}
 	
-	// Use the new exact citation search method
-	// Create context with 12-second timeout for search operations
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	// Use the citation lookup API instead of broken search
+	// Create context with 6-second timeout for citation lookup operations
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
-	results, err := s.client.SearchCasesByExactCitation(ctx, citation)
+	// Use citation lookup API with the full passage text
+	lookupReq := courtlistener.CitationLookupRequest{
+		Text: passage,
+	}
+
+	lookupResults, err := s.client.LookupCitation(ctx, lookupReq)
 	
 	if err != nil {
-		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Search failed: %v", err))
+		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Citation lookup failed: %v", err))
 	}
-	
-	if results.Count == 0 {
-		// Build a response indicating citation not found
+
+	if len(*lookupResults) == 0 {
+		// Build a response indicating no citations found in text
 		response := map[string]interface{}{
-			"status": "citation_not_found",
-			"citation_searched": citation,
+			"status": "no_citations_found",
+			"citation_searched": "N/A (no citations detected in passage)",
 			"original_passage": passage,
-			"error": fmt.Sprintf("No cases found with exact citation '%s' in CourtListener database", citation),
+			"error": "No valid legal citations were detected in the provided passage",
 			"analysis_instructions": map[string]interface{}{
-				"task": "The citation could not be verified",
-				"note": "The citation may be incorrect or not available in the database",
+				"task": "No citations could be verified",
+				"note": "Valid legal citations typically follow patterns like '123 F.2d 456' or '456 U.S. 789'",
 			},
 		}
 		
@@ -762,56 +795,73 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 		}
 	}
 	
-	// Handle multiple exact matches (rare but possible)
-	if results.Count > 1 {
-		// Try to match based on case name in passage
-		var bestMatch *courtlistener.SearchResult
-		passageLower := strings.ToLower(passage)
-		
-		for i := range results.Results {
-			result := &results.Results[i]
-			caseNameLower := strings.ToLower(result.CaseName)
-			
-			// Check if this case name appears in the passage
-			if strings.Contains(passageLower, caseNameLower) || 
-			   strings.Contains(passageLower, textutils.SimplifyName(caseNameLower)) {
-				bestMatch = result
-				break
-			}
-			
-			// Also check for partial matches
-			parts := strings.Split(caseNameLower, " v. ")
-			for _, part := range parts {
-				if len(part) > 3 && strings.Contains(passageLower, strings.ToLower(part)) {
-					if bestMatch == nil {
-						bestMatch = result
-					}
-				}
-			}
+	// Process citation lookup results
+	// Find the first citation that was successfully found (status 200)
+	var selectedResult *courtlistener.CitationLookupResult
+	var selectedCluster *courtlistener.Cluster
+
+	for i := range *lookupResults {
+		result := &(*lookupResults)[i]
+		if result.Status == 200 && len(result.Clusters) > 0 {
+			selectedResult = result
+			selectedCluster = &result.Clusters[0] // Use first cluster
+			break
 		}
-		
-		// If we found a match based on name, use it
-		if bestMatch != nil {
-			results.Results = []courtlistener.SearchResult{*bestMatch}
-			results.Count = 1
-		}
-		// Otherwise, we'll note the ambiguity in the response
 	}
-	
-	// Get the full opinion text for the first (or only) result
-	clusterID := results.Results[0].ClusterID
+
+	// If no successful citation was found, handle accordingly
+	if selectedResult == nil || selectedCluster == nil {
+		// Check if we found citations but they weren't in the database
+		var notFoundCitations []string
+		for _, result := range *lookupResults {
+			if result.Status == 404 {
+				notFoundCitations = append(notFoundCitations, result.Citation)
+			}
+		}
+
+		var errorMsg string
+		if len(notFoundCitations) > 0 {
+			errorMsg = fmt.Sprintf("Found citations but they are not in the database: %s", strings.Join(notFoundCitations, ", "))
+		} else {
+			errorMsg = "No valid citations found or citations have database issues"
+		}
+
+		response := map[string]interface{}{
+			"status": "citation_not_found",
+			"original_passage": passage,
+			"error": errorMsg,
+			"analysis_instructions": map[string]interface{}{
+				"task": "Citations could not be verified in the database",
+				"note": "Citations may be too recent or contain errors",
+			},
+		}
+
+		return &mcp.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result: &mcp.ToolCallResponse{
+				Content: []mcp.ToolContent{{
+					Type: "text",
+					Text: formatAsJSON(response),
+				}},
+			},
+		}
+	}
+
+	// Get the full opinion text for the found case
+	clusterID := selectedCluster.ID
 	// Create context with 40-second timeout for opinion text operations
 	opinionCtx, opinionCancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer opinionCancel()
 	opinionsText, err := s.client.GetAllOpinionsText(opinionCtx, clusterID, false) // Get plain text
-	
+
 	if err != nil {
 		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Failed to retrieve opinion text: %v", err))
 	}
-	
+
 	// Extract case name from passage and compare
 	passageCaseName := textutils.ExtractCaseNameFromPassage(passage)
-	actualCaseName := results.Results[0].CaseName
+	actualCaseName := selectedCluster.CaseName
 	
 	// Determine the level of case name match
 	var caseNameFlag string
@@ -884,7 +934,7 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 	}
 	
 	// Extract the assertion from the passage
-	assertion := textutils.ExtractAssertion(passage, results.Results[0].CaseName, citation)
+	assertion := textutils.ExtractAssertion(passage, selectedCluster.CaseName, citation)
 	
 	// Extract any quoted text from the passage
 	quotedText := textutils.ExtractQuotedText(passage)
@@ -894,10 +944,10 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 		"status": "success",
 		"citation_verified": true,
 		"case_found": map[string]interface{}{
-			"name": results.Results[0].CaseName,
+			"name": selectedCluster.CaseName,
 			"citation": citation,
-			"court": results.Results[0].Court,
-			"cluster_id": clusterID,
+			"court": selectedCluster.Court,
+			"cluster_id": selectedCluster.ID,
 		},
 		"case_names": map[string]interface{}{
 			"as_written": passageCaseName,
@@ -926,13 +976,13 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 		"analysis_guidance": "After reviewing the opinion text, provide a clear assessment of whether the author's use of this citation is accurate, misleading, or incorrect. Be specific about what aspect of the case is being referenced.",
 	}
 	
-	// Add note if multiple cases were found
-	if results.Count > 1 {
+	// Add note if multiple cases were found for this citation
+	if len(selectedResult.Clusters) > 1 {
 		allMatches := make([]string, 0)
-		for _, r := range results.Results {
-			allMatches = append(allMatches, r.CaseName)
+		for _, cluster := range selectedResult.Clusters {
+			allMatches = append(allMatches, cluster.CaseName)
 		}
-		responseData["warning"] = fmt.Sprintf("Multiple cases (%d) found with this exact citation. Using the first/best match.", results.Count)
+		responseData["warning"] = fmt.Sprintf("Multiple cases (%d) found with this exact citation. Using the first/best match.", len(selectedResult.Clusters))
 		responseData["all_matches"] = allMatches
 	}
 	
@@ -943,6 +993,101 @@ func (s *MCPServer) handleHallucinationCheck(id interface{}, args map[string]int
 			Content: []mcp.ToolContent{{
 				Type: "text",
 				Text: formatAsJSON(responseData),
+			}},
+		},
+	}
+}
+
+// handleCitationLookup uses the CourtListener citation lookup API
+func (s *MCPServer) handleCitationLookup(id interface{}, args map[string]interface{}) *mcp.JSONRPCResponse {
+	// Create context with 6-second timeout for validation operations
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	// Build citation lookup request
+	req := courtlistener.CitationLookupRequest{}
+
+	if text, ok := args["text"].(string); ok {
+		req.Text = text
+	}
+	if volume, ok := args["volume"].(string); ok {
+		req.Volume = volume
+	}
+	if reporter, ok := args["reporter"].(string); ok {
+		req.Reporter = reporter
+	}
+	if page, ok := args["page"].(string); ok {
+		req.Page = page
+	}
+
+	// Validate that we have either text or volume+reporter+page
+	if req.Text == "" && (req.Volume == "" || req.Reporter == "" || req.Page == "") {
+		return s.errorResponse(id, mcp.ErrorCodeInvalidParams,
+			"Must provide either 'text' or all of 'volume', 'reporter', and 'page'")
+	}
+
+	// Call the citation lookup API
+	results, err := s.client.LookupCitation(ctx, req)
+	if err != nil {
+		return s.errorResponse(id, mcp.ErrorCodeInternalError, fmt.Sprintf("Citation lookup failed: %v", err))
+	}
+
+	// Format results for response
+	var resultText string
+	if len(*results) == 0 {
+		resultText = "No citations found."
+	} else {
+		var parts []string
+		for i, result := range *results {
+			var status string
+			switch result.Status {
+			case 200:
+				status = "Found"
+			case 404:
+				status = "Not Found"
+			case 400:
+				status = "Invalid Citation"
+			case 300:
+				status = "Multiple Matches"
+			case 429:
+				status = "Too Many Requests"
+			default:
+				status = fmt.Sprintf("Status %d", result.Status)
+			}
+
+			part := fmt.Sprintf("Citation %d: %s\n", i+1, result.Citation)
+			part += fmt.Sprintf("Status: %s\n", status)
+
+			if len(result.NormalizedCitations) > 0 {
+				part += fmt.Sprintf("Normalized: %s\n", strings.Join(result.NormalizedCitations, ", "))
+			}
+
+			if result.ErrorMessage != "" {
+				part += fmt.Sprintf("Error: %s\n", result.ErrorMessage)
+			}
+
+			if len(result.Clusters) > 0 {
+				part += fmt.Sprintf("Found %d case(s):\n", len(result.Clusters))
+				for j, cluster := range result.Clusters {
+					part += fmt.Sprintf("  Case %d: %s\n", j+1, cluster.CaseName)
+					part += fmt.Sprintf("    Court: %s\n", cluster.Source)
+					part += fmt.Sprintf("    Date Filed: %s\n", cluster.DateFiled)
+					part += fmt.Sprintf("    URL: %s\n", cluster.AbsoluteURL)
+				}
+			}
+
+			parts = append(parts, part)
+		}
+		resultText = strings.Join(parts, "\n---\n\n")
+	}
+
+	return &mcp.JSONRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result: &mcp.ToolCallResponse{
+			Content: []mcp.ToolContent{{
+				Type: "text",
+				Text: resultText,
 			}},
 		},
 	}

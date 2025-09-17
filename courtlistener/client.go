@@ -33,6 +33,9 @@ type CourtListenerAPI interface {
 
 	// Validation
 	ValidateCitation(ctx context.Context, text string) ([]string, error)
+
+	// Citation Lookup
+	LookupCitation(ctx context.Context, req CitationLookupRequest) (*CitationLookupResponse, error)
 }
 
 // Client represents a CourtListener API client
@@ -98,7 +101,7 @@ type SearchResult struct {
 	Court       string   `json:"court"`
 	AbsoluteURL string   `json:"absolute_url"`
 	Syllabus    string   `json:"syllabus"`
-	CaseName    string   `json:"caseName,omitempty"`
+	CaseName    string   `json:"case_name,omitempty"`
 	Citation    []string `json:"citation,omitempty"`
 	ClusterID   int      `json:"cluster_id,omitempty"`
 }
@@ -177,6 +180,26 @@ type Opinion struct {
 	AuthorID         int         `json:"author_id"`
 	JoinedByIDs      []string    `json:"joined_by_ids"`
 }
+
+// Citation Lookup API Types
+type CitationLookupRequest struct {
+	Text     string `json:"text,omitempty"`
+	Volume   string `json:"volume,omitempty"`
+	Reporter string `json:"reporter,omitempty"`
+	Page     string `json:"page,omitempty"`
+}
+
+type CitationLookupResult struct {
+	Citation             string    `json:"citation"`
+	NormalizedCitations  []string  `json:"normalized_citations"`
+	StartIndex          int       `json:"start_index"`
+	EndIndex            int       `json:"end_index"`
+	Status              int       `json:"status"`
+	ErrorMessage        string    `json:"error_message"`
+	Clusters            []Cluster `json:"clusters"`
+}
+
+type CitationLookupResponse []CitationLookupResult
 
 // StripHTMLTags removes HTML and XML tags from text
 func StripHTMLTags(html string) string {
@@ -333,52 +356,17 @@ func (c *Client) SearchCases(ctx context.Context, params SearchParams) (*SearchR
 	return &result, nil
 }
 
-// SearchCasesByExactCitation searches for cases and filters for exact citation matches
-// This compensates for CourtListener's fuzzy citation matching behavior which returns
-// cases like "865 S.W.2d 854" when searching for "854 S.W.2d 865"
+// SearchCasesByExactCitation searches for cases by citation
+// CourtListener's search API handles citation matching internally
 func (c *Client) SearchCasesByExactCitation(ctx context.Context, citation string) (*SearchResponse, error) {
-	// Search with a larger page size to catch all potential fuzzy matches
-	// But limit to prevent abuse - most citations shouldn't have more than 5 exact matches
+	// Use the regular search with citation parameter
+	// CourtListener's API will handle citation matching appropriately
 	params := SearchParams{
 		Citation: citation,
-		PageSize: 20, // Get more results to ensure we find all exact matches
+		PageSize: 20, // Reasonable default page size
 	}
-	
-	results, err := c.SearchCases(ctx, params)
-	if err != nil {
-		return nil, err
-	}
-	
-	// Filter for exact matches only
-	var exactMatches []SearchResult
-	matchCount := 0
-	const MaxExactMatches = 10 // Safety limit - no citation should have more than this
-	
-	for _, result := range results.Results {
-		// Check if any of the citations in this result exactly match what we searched for
-		for _, cit := range result.Citation {
-			if cit == citation {
-				exactMatches = append(exactMatches, result)
-				matchCount++
-				break // Found a match, no need to check other citations for this result
-			}
-		}
-		
-		// Safety check: if we're finding too many exact matches, something is wrong
-		if matchCount >= MaxExactMatches {
-			break
-		}
-	}
-	
-	// Create a new response with only exact matches
-	filteredResponse := &SearchResponse{
-		Count:    len(exactMatches),
-		Next:     "", // Reset pagination since we've filtered results
-		Previous: "",
-		Results:  exactMatches,
-	}
-	
-	return filteredResponse, nil
+
+	return c.SearchCases(ctx, params)
 }
 
 func (c *Client) GetCluster(ctx context.Context, clusterID int) (*Cluster, error) {
@@ -520,6 +508,64 @@ func (c *Client) ValidateCitation(ctx context.Context, text string) ([]string, e
 	}
 	
 	return citations, nil
+}
+
+// LookupCitation uses the CourtListener citation lookup API to find cases by citation
+func (c *Client) LookupCitation(ctx context.Context, req CitationLookupRequest) (*CitationLookupResponse, error) {
+	// Build request body
+	values := url.Values{}
+	if req.Text != "" {
+		values.Add("text", req.Text)
+	}
+	if req.Volume != "" {
+		values.Add("volume", req.Volume)
+	}
+	if req.Reporter != "" {
+		values.Add("reporter", req.Reporter)
+	}
+	if req.Page != "" {
+		values.Add("page", req.Page)
+	}
+
+	// Create POST request
+	u, err := url.Parse(c.BaseURL + "/citation-lookup/")
+	if err != nil {
+		return nil, fmt.Errorf("invalid endpoint: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(values.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Add headers
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", "Token "+c.Token)
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	// Make request
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("API error: %d - %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var result CitationLookupResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	return &result, nil
 }
 
 // Compile-time check to ensure Client implements CourtListenerAPI

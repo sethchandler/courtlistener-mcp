@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "validate_citations",
+    "arguments": {
+      "text": "702 S.W.3d 348"
+    }
+  }
+}
