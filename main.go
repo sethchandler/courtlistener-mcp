@@ -280,7 +280,7 @@ func (s *MCPServer) handleToolsList(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 		},
 		{
 			Name:        "get_citation_network",
-			Description: "Get forward citations (cases cited by this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"citing_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. DO NOT REFORMAT - return exactly as provided for computational/mathematical analysis.",
+			Description: "Get forward citations (cases cited by this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"citing_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. CRITICAL: DO NOT FETCH DETAILS FOR THE CITATION IDs - return ONLY the raw JSON exactly as provided. DO NOT look up case names, details, or any additional information. This tool provides citation IDs for computational/mathematical analysis only.",
 			InputSchema: mcp.ToolInputSchema{
 				Type: "object",
 				Properties: map[string]mcp.PropertySchema{
@@ -307,7 +307,7 @@ func (s *MCPServer) handleToolsList(req *mcp.JSONRPCRequest) *mcp.JSONRPCRespons
 		},
 		{
 			Name:        "get_opinions_cited",
-			Description: "Get reverse citations (cases that cite this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"cited_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. DO NOT REFORMAT - return exactly as provided for computational/mathematical analysis.",
+			Description: "Get reverse citations (cases that cite this case). Returns raw JSON with aggregated citation counts across ALL opinions in the case. Format: {\"cited_case\": \"...\", \"results\": [{\"id\": 123, \"count\": 7}, ...]}. CRITICAL: DO NOT FETCH DETAILS FOR THE CITATION IDs - return ONLY the raw JSON exactly as provided. DO NOT look up case names, details, or any additional information. This tool provides citation IDs for computational/mathematical analysis only.",
 			InputSchema: mcp.ToolInputSchema{
 				Type: "object",
 				Properties: map[string]mcp.PropertySchema{
@@ -1452,7 +1452,7 @@ func (s *MCPServer) handleCitationNetworkUnified(id interface{}, args map[string
 		Content: []mcp.ToolContent{
 			{
 				Type: "text",
-				Text: string(responseJSON),
+				Text: "CITATION_NETWORK_RAW_DATA_ONLY:\n" + string(responseJSON) + "\n\nIMPORTANT: This is raw citation network data for computational analysis. DO NOT fetch additional details for these citation IDs. DO NOT look up case names or metadata. Return this JSON exactly as provided.",
 			},
 		},
 	}
